@@ -2,30 +2,37 @@
 """
 Cascaded pipeline: Voice Anonymization -> Handwritten OPD-note Digitization, on one input folder.
 
-Input (one sub-folder per consultation):
+Two tasks (--task):
 
-    <input_folder>/<subfolder>/  4 audio files, 1 handwritten OPD-note image, metadata.json
+  opd        doctor-patient consultations (run_opd.sh).
+             Input:  <input_folder>/<subfolder>/  4 audio files, 1 handwritten OPD-note image, metadata.json
+             Stage 1 runs Voice-Anonymization-Framework exactly as its dataset job does (stage -> DiariZen
+             diarization -> Seed-VC conversion with one target voice per person per sub-folder -> collect).
+             --num-speakers is the MOST speakers per recording (default 4); diarization may find fewer.
+             Stage 2 runs Handwritten-Digitization-Framework-Gemma4 (`python -m rxbench run`) on the note images.
+
+  dictation  the doctor dictating a report, one speaker (run_dictation.sh).
+             Input:  <input_folder>/<subfolder>/  audio file(s), metadata.json
+             Voice anonymization only, without diarization: Voice-Anonymization-Framework's `--mode whole` converts
+             each whole file to one target voice (the same voice for all files of a sub-folder). No digitization.
 
 Output:
 
     <output>/<input_folder_name>/anonymized_audios/<subfolder>/  anonymized audios (.wav, same names), metadata.json
-    <output>/<input_folder_name>/digitized_Notes/<subfolder>/    <image name>_verbatim.txt, the OPD-note image
+    <output>/<input_folder_name>/digitized_Notes/<subfolder>/    <image name>_verbatim.txt, the OPD-note image (opd)
     <output>/<input_folder_name>/logs/                           run logs, anonymization_targets.csv, per-note model
                                                                  metadata, cascade_summary.json
 
-Stage 1 runs Voice-Anonymization-Framework exactly as its dataset job does (stage -> DiariZen diarization ->
-Seed-VC conversion with one target voice per person per sub-folder -> collect). Stage 2 runs
-Handwritten-Digitization-Framework-Gemma4 (`python -m rxbench run`) on the note images. Every step runs as a
-subprocess in its own virtual environment (their dependencies conflict), so the GPU is free again between steps.
+Every step runs as a subprocess in its own virtual environment (their dependencies conflict), so the GPU is free
+again between steps.
 
-Normally started by run.sh (see README):
+Normally started by run_opd.sh or run_dictation.sh (see README):
 
     cd <project folder>
-    export NUM_SPEAKERS=2
     export INPUT_FOLDER=/path/to/input_folder
-    bash run.sh
+    bash run_opd.sh            (or: bash run_dictation.sh)
 
-Directly:  envs/digitize/bin/python cascade.py /path/to/input_folder --output ./output --num-speakers 2
+Directly:  envs/digitize/bin/python cascade.py /path/to/input_folder --task opd --num-speakers 4
 """
 from __future__ import annotations
 
@@ -155,8 +162,9 @@ def gpu_info() -> dict:
 # ---------------------------------------------------------------------------------------------------------------------
 # input discovery
 # ---------------------------------------------------------------------------------------------------------------------
-def discover(input_dir: Path, expect_audios: int) -> tuple[list[dict], list[str]]:
-    """One record per sub-folder: its audios, images and metadata.json. Returns (records, warnings)."""
+def discover(input_dir: Path, expect_audios: int, want_images: bool = True) -> tuple[list[dict], list[str]]:
+    """One record per sub-folder: its audios, images and metadata.json. Returns (records, warnings).
+    want_images=False (dictation): images are not expected, and any that are there are ignored."""
     records, warnings = [], []
     subs = sorted(p for p in input_dir.iterdir() if p.is_dir() and not p.name.startswith((".", "__MACOSX")))
     loose = [p.name for p in input_dir.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXT | IMAGE_EXT]
@@ -166,13 +174,18 @@ def discover(input_dir: Path, expect_audios: int) -> tuple[list[dict], list[str]
         files = sorted(p for p in sub.iterdir() if p.is_file() and not p.name.startswith("."))
         audios = [p for p in files if p.suffix.lower() in AUDIO_EXT]
         images = [p for p in files if p.suffix.lower() in IMAGE_EXT]
+        if not want_images:
+            if images:
+                warnings.append(f"{sub.name}: image file(s) ignored in dictation mode: "
+                                f"{', '.join(p.name for p in images[:5])}")
+            images = []
         meta = sub / "metadata.json"
         nested = [p for p in sub.iterdir() if p.is_dir() and not p.name.startswith(".")]
         rec = {"name": sub.name, "path": sub, "audios": audios, "images": images,
                "metadata": meta if meta.is_file() else None}
         if expect_audios and len(audios) != expect_audios:
             warnings.append(f"{sub.name}: {len(audios)} audio file(s), expected {expect_audios}")
-        if len(images) != 1:
+        if want_images and len(images) != 1:
             warnings.append(f"{sub.name}: {len(images)} OPD-note image(s), expected 1")
         if rec["metadata"] is None:
             warnings.append(f"{sub.name}: no metadata.json")
@@ -205,7 +218,9 @@ def stage_anonymize(a, P: Paths, records: list[dict], out_root: Path, work: Path
                 os.symlink(p.resolve(), d / p.name)
             except OSError:
                 shutil.copy2(p, d / p.name)
-    if a.speakers_csv:
+    if a.task == "dictation":
+        pass   # one speaker per file, always
+    elif a.speakers_csv:
         shutil.copy2(a.speakers_csv, dataset / "speakers.csv")
     elif (a.input / "speakers.csv").is_file():
         shutil.copy2(a.input / "speakers.csv", dataset / "speakers.csv")
@@ -223,14 +238,19 @@ def stage_anonymize(a, P: Paths, records: list[dict], out_root: Path, work: Path
     venv = {"HF_HOME": str(P.hf_home), "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
             "HF_HUB_DISABLE_TELEMETRY": "1", "TOKENIZERS_PARALLELISM": "false"}
 
-    say("1/4 anonymization: staging the audio files")
+    dictation = a.task == "dictation"
+    n_steps = 3 if dictation else 4
+    say(f"1/{n_steps} anonymization: staging the audio files")
     rc = run_step([P.seedvc_py, src / "anonymize_dataset.py", "stage", "--dataset", dataset, "--work", vwork,
                    "--num-speakers", a.num_speakers], log, env=venv, show=re.compile(r"^(group|staged|skipped)"))
     if rc:
         return {"status": "failed", "step": "stage", "log": str(log)}
 
-    say(f"2/4 anonymization: diarization (DiariZen, batch {a.diarize_batch})")
-    for lst in sorted(vwork.glob("files_n*.txt")):
+    if dictation:
+        say("   dictation: one speaker per file, diarization skipped")
+    else:
+        say(f"2/4 anonymization: diarization (DiariZen, batch {a.diarize_batch})")
+    for lst in ([] if dictation else sorted(vwork.glob("files_n*.txt"))):
         n = lst.stem[len("files_n"):]
         rc = run_step([P.diarizen_py, src / "diarize.py", "--wav-dir", vwork / "wav", "--out-rttm-dir", vwork / "rttm",
                        "--log-dir", vwork / "logs", "--cache-dir", P.hf_home / "diarizen", "--model", a.diarizen_model,
@@ -240,20 +260,23 @@ def stage_anonymize(a, P: Paths, records: list[dict], out_root: Path, work: Path
         if rc:
             return {"status": "failed", "step": "diarization", "log": str(log)}
 
-    say(f"3/4 anonymization: voice conversion (Seed-VC, pipeline '{a.pipeline}')")
+    say(f"{n_steps - 1}/{n_steps} anonymization: voice conversion (Seed-VC, pipeline '{a.pipeline}'"
+        f"{', whole file' if dictation else ''})")
+    # dictation: --mode whole (whole file -> one target voice, no RTTM); opd: --mode diarized on the DiariZen RTTMs
+    mode_args = (["--mode", "whole"] if dictation else
+                 ["--mode", "diarized", "--rttm-dir", vwork / "rttm", "--granularity", "segment",
+                  "--non-speech", "attenuate", "--attenuate-db", "20"])
     cmd = [P.seedvc_py, src / "anonymize.py", "--seedvc-root", P.seedvc_root, "--profile", profile,
-           "--models-dir", P.models_dir, "--wav-dir", vwork / "wav", "--rttm-dir", vwork / "rttm",
-           "--groups", vwork / "manifest.csv", "--mode", "diarized", "--no-warmup", "--out-dir", vwork / "anon",
-           "--log-dir", vwork / "logs", "--tag", tag, "--ref-dir", P.voice_repo / "refs", "--lang", a.language,
-           "--ref-exclude", "", "--granularity", "segment", "--loudness", "match", "--non-speech", "attenuate",
-           "--attenuate-db", "20"]
+           "--models-dir", P.models_dir, "--wav-dir", vwork / "wav", "--groups", vwork / "manifest.csv",
+           *mode_args, "--no-warmup", "--out-dir", vwork / "anon", "--log-dir", vwork / "logs", "--tag", tag,
+           "--ref-dir", P.voice_repo / "refs", "--lang", a.language, "--ref-exclude", "", "--loudness", "match"]
     if a.prompt_cap:
         cmd += ["--ref-max-sec", a.prompt_cap]
     rc = run_step(cmd, log, env=venv, show=re.compile(r"\] \[\d+/\d+ | group |gender check|profile"))
     if rc:
         return {"status": "failed", "step": "voice conversion", "log": str(log)}
 
-    say("4/4 anonymization: writing anonymized_audios/")
+    say(f"{n_steps}/{n_steps} anonymization: writing anonymized_audios/")
     anon_out = out_root / ANON_DIR_NAME
     rc = run_step([P.seedvc_py, src / "anonymize_dataset.py", "collect", "--work", vwork, "--anon-dir", vwork / "anon",
                    "--out", anon_out, "--group-refs", vwork / "logs" / f"anonymize_{tag}_group_refs.json"],
@@ -282,7 +305,7 @@ def stage_anonymize(a, P: Paths, records: list[dict], out_root: Path, work: Path
     if vwork.joinpath("logs").exists():
         shutil.copytree(vwork / "logs", logs / "voice_anonymization_detail", dirs_exist_ok=True)
     status = "ok" if rc == 0 and all(v["audios_in"] == v["audios_out"] for v in per_folder.values()) else "failed"
-    return {"status": status, "pipeline": a.pipeline, "seconds": round(time.time() - t0, 1),
+    return {"status": status, "task": a.task, "pipeline": a.pipeline, "seconds": round(time.time() - t0, 1),
             "folders": per_folder, "check_flags": len(flags), "log": str(log)}
 
 
@@ -425,20 +448,26 @@ def stage_digitize(a, P: Paths, records: list[dict], out_root: Path, work: Path,
 # ---------------------------------------------------------------------------------------------------------------------
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("input", type=Path, help="input folder: <input>/<subfolder>/<4 audios, 1 note image, metadata.json>")
+    p.add_argument("input", type=Path, help="input folder: <input>/<subfolder>/<audios, [note image], metadata.json>")
+    p.add_argument("--task", choices=["opd", "dictation"], default="opd",
+                   help="opd: doctor-patient consultations (diarization + anonymization, then digitization of the "
+                        "OPD note); dictation: one speaker, anonymization only, no diarization (default opd)")
     p.add_argument("--output", type=Path, default=PROJECT / "output", help="output root (default: ./output)")
-    p.add_argument("--stages", default="anonymize,digitize",
-                   help="comma-separated: anonymize, digitize (default: both, in that order)")
+    p.add_argument("--stages", default=None,
+                   help="comma-separated: anonymize, digitize (default: opd both, in that order; dictation anonymize)")
     g = p.add_argument_group("voice anonymization")
     g.add_argument("--pipeline", default="combined", choices=["combined", "L"], help="Seed-VC pipeline (default combined)")
     g.add_argument("--language", default="auto", help="auto (Whisper language ID) or a code such as hi")
-    g.add_argument("--num-speakers", type=int, default=2, help="speakers per recording (default 2: doctor + patient)")
+    g.add_argument("--num-speakers", type=int, default=4,
+                   help="opd: the MOST speakers per recording (default 4); diarization finds the actual number up to "
+                        "this. Ignored for dictation (always 1)")
     g.add_argument("--speakers-csv", type=Path, help="per-subfolder speaker counts (folder,num_speakers)")
     g.add_argument("--diarize-batch", type=int, default=0,
                    help="DiariZen batch size; 0 = auto (8 on a GPU under 16 GB, else 32)")
     g.add_argument("--prompt-cap", type=float, default=0, help="cap on the target-voice prompt (s); 0 = pipeline's own")
     g.add_argument("--diarizen-model", default="BUT-FIT/diarizen-wavlm-large-s80-md-v2")
-    g.add_argument("--expect-audios", type=int, default=4, help="warn when a sub-folder has another count (0 = off)")
+    g.add_argument("--expect-audios", type=int, default=None,
+                   help="warn when a sub-folder has another count (0 = off; default: opd 4, dictation off)")
     g = p.add_argument_group("digitization")
     g.add_argument("--digitize-model", default=os.environ.get("CASCADE_DIGITIZE_MODEL", "gemma4_31b"),
                    help="model key in configs/model_registry.yaml (default gemma4_31b; gemma4_e4b / gemma4_e2b for "
@@ -455,10 +484,24 @@ def parse_args():
     a = p.parse_args()
     a.input = a.input.expanduser().resolve()
     a.output = a.output.expanduser().resolve()
+    if a.stages is None:
+        a.stages = "anonymize" if a.task == "dictation" else "anonymize,digitize"
     a.stages = [s.strip() for s in a.stages.split(",") if s.strip()]
     bad = [s for s in a.stages if s not in ("anonymize", "digitize")]
     if bad:
         p.error(f"unknown stage(s): {bad}")
+    if a.task == "dictation":
+        if "digitize" in a.stages:
+            p.error("dictation has no OPD notes to digitize: use --task opd for digitization")
+        if a.speakers_csv:
+            p.error("--speakers-csv is for --task opd; dictation is always one speaker")
+        a.num_speakers = 1
+        if a.expect_audios is None:
+            a.expect_audios = 0
+    elif a.expect_audios is None:
+        a.expect_audios = 4
+    if not 1 <= a.num_speakers <= 9:
+        p.error("--num-speakers must be 1..9")
     return a
 
 
@@ -481,7 +524,8 @@ def main() -> int:
     out_root.mkdir(parents=True, exist_ok=True)
     logs.mkdir(exist_ok=True)
 
-    records, warnings = discover(a.input, a.expect_audios)
+    records, warnings = discover(a.input, a.expect_audios, want_images=a.task == "opd")
+    say(f"task:   {'doctor-patient consultation (OPD)' if a.task == 'opd' else 'doctor dictation'}")
     say(f"input:  {a.input}  ({len(records)} sub-folder(s))")
     say(f"output: {out_root}")
     mem = "" if gpu["memory_mib"] is None else f" ({gpu['memory_mib'] / 1024:.0f} GB)"
@@ -489,17 +533,20 @@ def main() -> int:
     for w in warnings:
         say(f"WARNING: {w}")
     if not records:
-        sys.exit("nothing to do: no sub-folder holds audio or image files")
+        sys.exit("nothing to do: no sub-folder holds audio or image files"
+                 if a.task == "opd" else "nothing to do: no sub-folder holds audio files")
 
-    summary = {"input": str(a.input), "output": str(out_root), "started": datetime.now(timezone.utc).isoformat(),
+    summary = {"task": a.task, "input": str(a.input), "output": str(out_root), "started": datetime.now(timezone.utc).isoformat(),
                "gpu": gpu, "warnings": warnings, "stages": {}}
     t0 = time.time()
+    n_stages = len(a.stages)
     if "anonymize" in a.stages:
-        say("=== STAGE 1/2: voice anonymization ===")
+        say(f"=== STAGE 1/{n_stages}: voice anonymization ===" if n_stages > 1 else "=== voice anonymization ===")
         summary["stages"]["anonymize"] = stage_anonymize(a, P, records, out_root, work, logs)
         say(f"voice anonymization: {summary['stages']['anonymize']['status']}")
     if "digitize" in a.stages:
-        say("=== STAGE 2/2: OPD-note digitization ===")
+        say(f"=== STAGE {n_stages}/{n_stages}: OPD-note digitization ===" if n_stages > 1
+            else "=== OPD-note digitization ===")
         summary["stages"]["digitize"] = stage_digitize(a, P, records, out_root, work, logs, gpu)
         say(f"digitization: {summary['stages']['digitize']['status']}")
 
@@ -509,7 +556,8 @@ def main() -> int:
         shutil.rmtree(work, ignore_errors=True)
 
     print()
-    print(f"{'sub-folder':30} {'audios in/out':>14} {'notes':>8}")
+    show_notes = a.task == "opd"
+    print(f"{'sub-folder':30} {'audios in/out':>14}" + (f" {'notes':>8}" if show_notes else ""))
     an = summary["stages"].get("anonymize", {}).get("folders", {})
     dg = summary["stages"].get("digitize", {}).get("folders", {})
     for rec in records:
@@ -517,7 +565,7 @@ def main() -> int:
         dv = dg.get(rec["name"])
         audios = f"{av['audios_in']}/{av['audios_out']}" if av else "-"
         notes = f"{dv['transcribed']}/{dv['images']}" if dv else "-"
-        print(f"{rec['name'][:30]:30} {audios:>14} {notes:>8}")
+        print(f"{rec['name'][:30]:30} {audios:>14}" + (f" {notes:>8}" if show_notes else ""))
     failed = [k for k, v in summary["stages"].items() if v.get("status") == "failed"]
     print(f"\nDone in {summary['seconds'] / 60:.1f} min. Output: {out_root}")
     made = [d + "/" for d in (ANON_DIR_NAME, NOTES_DIR_NAME) if (out_root / d).is_dir()]

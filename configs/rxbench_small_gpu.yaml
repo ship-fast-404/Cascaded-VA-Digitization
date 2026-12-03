@@ -1,5 +1,5 @@
 # Digitization settings for TESTING the cascade with gemma4_e2b on a small GPU (8 GB laptop card).
-# Merged over Handwritten-Digitization-Framework-Gemma4/config.yaml by cascade.py (run.sh adds it automatically when
+# Merged over Handwritten-Digitization-Framework-Gemma4/config.yaml by cascade.py (run_opd.sh adds it automatically when
 # setup.sh was run with --model gemma4_e2b). NOT used for gemma4_31b on the GB10.
 #
 # Gemma 4 E2B stores 2.35B of its 5.1B parameters in one per-layer embedding table, which is only looked up (never

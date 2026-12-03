@@ -180,9 +180,16 @@ EOF
     "$ENVS/digitize/bin/python" -m rxbench --config "$STATE/rxbench_setup.yaml" models verify "$MODEL" )
 fi
 
-echo "$MODEL" > "$STATE/digitize_model"          # run.sh uses the model downloaded here
+echo "$MODEL" > "$STATE/digitize_model"          # run_opd.sh uses the model downloaded here
 log "SETUP COMPLETE. To run the pipeline:
+
+  Doctor-patient consultations (OPD):
     cd $ROOT
-    export NUM_SPEAKERS=2
+    export NUM_SPEAKERS=2          (optional: the most speakers per recording; default 4)
     export INPUT_FOLDER=/path/to/input_folder
-    bash run.sh"
+    bash run_opd.sh
+
+  Doctor dictation (1 speaker):
+    cd $ROOT
+    export INPUT_FOLDER=/path/to/input_folder
+    bash run_dictation.sh"

@@ -10,6 +10,22 @@ This tool handles two kinds of recordings:
 - **Doctor's report dictation**, with `run_dictation.sh`. Only one person speaks and there is no handwritten note,
   so it does **voice anonymization only**: no speaker separation and no Gemma model.
 
+## How it flows
+
+```mermaid
+flowchart LR
+    IN[/"Input folder<br/>audios + metadata.json<br/>(+ OPD note image)"/]
+
+    IN -->|bash run_opd.sh| D["Find who speaks when<br/>(DiariZen)"]
+    D --> V1["Replace each speaker's voice<br/>(Seed-VC)"]
+    V1 --> G["Type out the OPD note<br/>(Gemma 4 31B)"]
+    V1 --> A[("anonymized_audios/")]
+    G --> N[("digitized_Notes/")]
+
+    IN -->|bash run_dictation.sh| V2["Replace the doctor's voice<br/>(Seed-VC, whole file)"]
+    V2 --> A
+```
+
 ---
 
 ## How to run: doctor–patient consultations (OPD)

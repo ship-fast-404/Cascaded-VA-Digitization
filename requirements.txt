@@ -1,0 +1,31 @@
+# Cascaded Voice Anonymization -> OPD-note Digitization: Python requirements.
+#
+# The two frameworks cannot share one Python environment: the digitization stage needs transformers 5.x and
+# huggingface_hub >= 1.20 (Gemma 4), while Seed-VC (voice conversion) is pinned to transformers 4.46.3 with
+# huggingface_hub < 1.0, and DiariZen (diarization) ships its own pyannote.audio fork with numpy 1.26.
+# setup.sh therefore builds three virtual environments, each from its own list:
+#
+#   envs/digitize  <- this file                  orchestrator (cascade.py) + Handwritten-Digitization-Framework-Gemma4
+#   envs/seedvc    <- requirements/seedvc.txt    Voice-Anonymization-Framework: staging, Seed-VC conversion, collect
+#   envs/diarizen  <- requirements/diarizen.txt  Voice-Anonymization-Framework: DiariZen diarization
+#
+# PyTorch is not listed in any file: setup.sh installs the CUDA build from $TORCH_INDEX (default cu130, which has
+# wheels for both x86_64 and the GB10's aarch64) with the versions pinned at the top of setup.sh.
+#
+# Install everything with:   ./setup.sh
+
+# ---- digitization (Handwritten-Digitization-Framework-Gemma4/requirements.txt, without the UI and test tools) -------
+transformers==5.12.1        # Gemma 4 needs >= 5.5; the upstream 31B results were produced with 5.12.1
+accelerate>=1.10            # device_map loading
+huggingface_hub>=1.20       # downloads, local snapshot resolution
+safetensors>=0.6
+tokenizers>=0.22
+pillow>=11.0
+pypdfium2>=4.30             # PDF page rendering (no OCR)
+PyYAML>=6.0                 # also used by cascade.py
+psutil>=5.9                 # memory measurement
+rapidfuzz>=3.9
+numpy>=1.26
+
+# int8 / int4 loading (optional; only for small-GPU tests). Has aarch64 wheels from 0.46 on.
+bitsandbytes>=0.46

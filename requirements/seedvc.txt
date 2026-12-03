@@ -1,0 +1,22 @@
+# envs/seedvc: Voice-Anonymization-Framework (src/anonymize.py, src/anonymize_dataset.py) + Seed-VC.
+# Seed-VC's own requirements.txt without its torch pins and GUI-only packages (gradio, FreeSimpleGUI, sounddevice,
+# resemblyzer, jiwer), plus what the anonymization code adds. Same recipe as Voice-Anonymization-Framework
+# docs/REFERENCE.md ("env 2/2: seedvc"). PyTorch comes from setup.sh (torch 2.9.1 / torchaudio 2.9.1, cu130).
+accelerate
+scipy==1.13.1
+librosa==0.10.2
+huggingface-hub>=0.28.1,<1.0     # transformers 4.46 rejects huggingface-hub 1.x
+munch==4.0.0
+einops==0.8.0
+descript-audio-codec==1.0.0
+pydub==0.25.1
+transformers==4.46.3
+soundfile==0.12.1
+modelscope==1.18.1
+funasr==1.1.5
+numpy==1.26.4
+hydra-core==1.3.2
+omegaconf
+pyyaml
+python-dotenv
+imageio-ffmpeg                   # converts mp3/m4a/... to 16 kHz wav without a system ffmpeg

@@ -1,0 +1,12 @@
+# built / downloaded by setup.sh
+third_party/
+envs/
+hf_cache/
+models/
+state/
+# data (patient audio and notes must never be committed)
+input/
+output/
+__pycache__/
+*.pyc
+.DS_Store

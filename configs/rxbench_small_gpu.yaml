@@ -1,0 +1,26 @@
+# Digitization settings for TESTING the cascade with gemma4_e2b on a small GPU (8 GB laptop card).
+# Merged over Handwritten-Digitization-Framework-Gemma4/config.yaml by cascade.py (run.sh adds it automatically when
+# setup.sh was run with --model gemma4_e2b). NOT used for gemma4_31b on the GB10.
+#
+# Gemma 4 E2B stores 2.35B of its 5.1B parameters in one per-layer embedding table, which is only looked up (never
+# multiplied). That table stays in CPU memory; every other module stays on the GPU in bf16 (~5.5 GB). The model is
+# otherwise unchanged: same precision, prompt, visual token budget and greedy decoding as the 31B runs.
+execution:
+  device_map:
+    model.language_model.embed_tokens_per_layer: cpu
+    model.language_model.embed_tokens: 0
+    model.language_model.layers: 0
+    model.language_model.per_layer_model_projection: 0
+    model.language_model.per_layer_projection_norm: 0
+    model.language_model.norm: 0
+    model.vision_tower: 0
+    model.embed_vision: 0
+    model.audio_tower: 0
+    model.embed_audio: 0
+    lm_head: 0
+  allow_offload: true        # the embedding table above is on the CPU on purpose
+  skip_memory_guard: true    # the guard sizes the whole model for the GPU, including the CPU-resident table
+generation:
+  # A note is ~200-400 tokens; the small test model can run on to the 8192-token default, which takes hours on a
+  # laptop GPU. The 31B runs keep the upstream default.
+  max_new_tokens: 1024

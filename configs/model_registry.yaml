@@ -1,0 +1,97 @@
+# Model registry of the digitization stage (read by rxbench; same format as the upstream model_registry.yaml).
+#
+# gemma4_31b is copied unchanged from Handwritten-Digitization-Framework-Gemma4/model_registry.yaml: it is THE model
+# of the cascade and the default of run_cascade.sh (run it on the GB10 box).
+# gemma4_e4b / gemma4_e2b are smaller checkpoints of the same Gemma 4 family (same architecture class, processor
+# and adapter, same prompt). They exist only to test the cascade end to end on a small GPU; their transcriptions are
+# not comparable with 31B. Revisions and parameter counts read from the Hugging Face Hub on 2026-12-03.
+
+models:
+  gemma4_31b:
+    display_name: Gemma 4 31B IT
+    tier: primary
+    repo_id: google/gemma-4-31B-it
+    repo_url: https://huggingface.co/google/gemma-4-31B-it
+    docs_url: https://gemma.ai/models/gemma-4/model-card/
+    revision: 842da3794eaa0b77d5f08bae87a17459d91ff475
+    architecture: Gemma4ForConditionalGeneration
+    model_type: gemma4
+    adapter: rxbench.models.gemma4_31b:Gemma4_31BAdapter
+    processor_class: Gemma4Processor
+    backend: transformers
+    image_input: true
+    parameters_total: 31273088876
+    parameters_active: null
+    download_size_gb: 62.58
+    precision_options: [bf16, fp16, fp32]
+    quantisation_options: [int8, int4]
+    default_precision: bf16
+    licence: Apache-2.0
+    licence_url: https://ai.google.dev/gemma/docs/gemma_4_license
+    gated: false
+    access_requirements: None (public repository).
+    min_transformers: "5.5.0"
+    supports_thinking: true
+    thinking_checkpoint_default: false
+    forbidden_repo_ids: [google/gemma-4-31B]
+    notes: >-
+      Variable-resolution vision encoder with a visual token budget of 70, 140,
+      280 (checkpoint default), 560 or 1120. Thinking is off unless enabled.
+
+  gemma4_e4b:
+    display_name: Gemma 4 E4B IT (small-GPU test model)
+    tier: optional
+    repo_id: google/gemma-4-E4B-it
+    repo_url: https://huggingface.co/google/gemma-4-E4B-it
+    docs_url: https://gemma.ai/models/gemma-4/model-card/
+    revision: 4ecc2ba63bcac23ba4a767fc87025b1450f84c9c
+    architecture: Gemma4ForConditionalGeneration
+    model_type: gemma4
+    adapter: rxbench.models.gemma4_31b:Gemma4FamilyAdapter
+    processor_class: Gemma4Processor
+    backend: transformers
+    image_input: true
+    parameters_total: 7996156490
+    parameters_active: null
+    download_size_gb: 16.0
+    precision_options: [bf16, fp16, fp32]
+    quantisation_options: [int8, int4]
+    default_precision: bf16
+    licence: Apache-2.0
+    licence_url: https://ai.google.dev/gemma/docs/gemma_4_license
+    gated: false
+    access_requirements: None (public repository).
+    min_transformers: "5.5.0"
+    supports_thinking: true
+    thinking_checkpoint_default: false
+    forbidden_repo_ids: [google/gemma-4-E4B]
+    notes: Test model for small GPUs. ~2.8B of its parameters are per-layer embedding tables.
+
+  gemma4_e2b:
+    display_name: Gemma 4 E2B IT (small-GPU test model)
+    tier: optional
+    repo_id: google/gemma-4-E2B-it
+    repo_url: https://huggingface.co/google/gemma-4-E2B-it
+    docs_url: https://gemma.ai/models/gemma-4/model-card/
+    revision: 4adf15748de9e1a0097b6274cee9c15836c41c37
+    architecture: Gemma4ForConditionalGeneration
+    model_type: gemma4
+    adapter: rxbench.models.gemma4_31b:Gemma4FamilyAdapter
+    processor_class: Gemma4Processor
+    backend: transformers
+    image_input: true
+    parameters_total: 5123178051
+    parameters_active: null
+    download_size_gb: 10.25
+    precision_options: [bf16, fp16, fp32]
+    quantisation_options: [int8, int4]
+    default_precision: bf16
+    licence: Apache-2.0
+    licence_url: https://ai.google.dev/gemma/docs/gemma_4_license
+    gated: false
+    access_requirements: None (public repository).
+    min_transformers: "5.5.0"
+    supports_thinking: true
+    thinking_checkpoint_default: false
+    forbidden_repo_ids: [google/gemma-4-E2B]
+    notes: Test model for small GPUs. ~2.35B of its parameters are per-layer embedding tables.

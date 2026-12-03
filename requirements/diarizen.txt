@@ -1,0 +1,25 @@
+# envs/diarizen: Voice-Anonymization-Framework src/diarize.py with DiariZen.
+# DiariZen's requirements.txt without onnxruntime-gpu (no aarch64 wheel; the PyTorch embedding does not need it) and
+# without the tools used only for training, evaluation and notebooks (jupyterlab, pre-commit, pesq, pystoi).
+# setup.sh then installs DiariZen itself and its bundled pyannote-audio fork in editable mode (with DiariZen's
+# constraints.txt minus the torch pins). Same recipe as Voice-Anonymization-Framework docs/REFERENCE.md
+# ("env 1/2: diarizen"). PyTorch comes from setup.sh (torch 2.10.0 / torchaudio 2.10.0, cu130).
+einops
+h5py
+joblib
+tensorboard
+librosa
+matplotlib
+numpy==1.26.4
+onnxruntime
+openpyxl
+pandas
+pyyaml
+scipy
+soundfile
+tabulate
+toml
+torchinfo
+tqdm
+accelerate==1.6.0
+thop

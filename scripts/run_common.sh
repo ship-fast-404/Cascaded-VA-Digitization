@@ -30,23 +30,25 @@ OUTPUT_FOLDER="$(clean_path "${OUTPUT_FOLDER:-$ROOT/output}")"
 say "Input folder : $INPUT_FOLDER"
 say "Output folder: $OUTPUT_FOLDER/$(basename "$INPUT_FOLDER")"
 
-if [ "$TASK" = "dictation" ]; then
-  # one speaker (the doctor): no diarization, no OPD note, so no digitization model
-  say "Task         : doctor dictation (1 speaker, voice anonymization only)"
-  echo
-  exec "$PY" "$ROOT/cascade.py" "$INPUT_FOLDER" --task dictation --output "$OUTPUT_FOLDER" "$@"
-fi
-
-# ---- opd: number of speakers = the MOST speakers per recording (diarization finds the actual number) ---------------
-NUM_SPEAKERS="${NUM_SPEAKERS:-4}"
-[[ "$NUM_SPEAKERS" =~ ^[1-9]$ ]] || fail "NUM_SPEAKERS must be a number from 1 to 9 (you typed: $NUM_SPEAKERS)"
-
 # ---- which digitization model: the one setup.sh downloaded (Gemma 4 31B unless setup was run with --model) -------
 MODEL="${DIGITIZE_MODEL:-$(cat "$ROOT/state/digitize_model" 2>/dev/null || echo gemma4_31b)}"
 EXTRA=()
 if [ "$MODEL" != "gemma4_31b" ] && [ -f "$ROOT/configs/rxbench_small_gpu.yaml" ]; then
   EXTRA+=(--rxbench-override "$ROOT/configs/rxbench_small_gpu.yaml")
 fi
+
+if [ "$TASK" = "dictation" ]; then
+  # one speaker (the doctor): no diarization. The note PDF is digitized as in the OPD run.
+  say "Task         : doctor dictation (1 speaker)"
+  say "Notes model  : $MODEL"
+  echo
+  exec "$PY" "$ROOT/cascade.py" "$INPUT_FOLDER" --task dictation --output "$OUTPUT_FOLDER" \
+       --digitize-model "$MODEL" "${EXTRA[@]}" "$@"
+fi
+
+# ---- opd: number of speakers = the MOST speakers per recording (diarization finds the actual number) ---------------
+NUM_SPEAKERS="${NUM_SPEAKERS:-4}"
+[[ "$NUM_SPEAKERS" =~ ^[1-9]$ ]] || fail "NUM_SPEAKERS must be a number from 1 to 9 (you typed: $NUM_SPEAKERS)"
 
 say "Task         : doctor-patient consultation (OPD)"
 say "Speakers     : at most $NUM_SPEAKERS per recording"

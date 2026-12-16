@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Doctor-patient OPD consultations: voice anonymization (with diarization), then digitization of the handwritten
-# OPD note with Gemma 4 31B.
+# OPD note (a PDF, digitized page by page) with Gemma 4 31B.
 #
 #   cd ~/Cascaded-VA-Digitization
 #   export NUM_SPEAKERS=2                       (optional: the MOST speakers per recording; default 4)

@@ -2,28 +2,30 @@
 
 This tool handles two kinds of recordings:
 
-- **Doctor–patient consultations (OPD)**, with `run_opd.sh`. It does two things, one after the other:
-  1. **Voice anonymization**: it replaces the voice of every speaker in the audio recordings with an anonymous voice.
-     The words, the language and the speaker's gender stay the same.
-  2. **Digitization**: it reads the handwritten OPD note (a photo or scan) and types it out word for word, using the
-     Gemma 4 31B AI model.
-- **Doctor's report dictation**, with `run_dictation.sh`. Only one person speaks and there is no handwritten note,
-  so it does **voice anonymization only**: no speaker separation and no Gemma model.
+- **Doctor–patient consultations (OPD)**, with `run_opd.sh`.
+- **Doctor's report dictation**, with `run_dictation.sh`. Only one person speaks, so there is no speaker separation.
+
+Both do two things, one after the other:
+
+1. **Voice anonymization**: it replaces the voice of every speaker in the audio recordings with an anonymous voice.
+   The words, the language and the speaker's gender stay the same.
+2. **Digitization**: it reads the PDF of the handwritten note and types out every page word for word, using the
+   Gemma 4 31B AI model.
 
 ## How it flows
 
 ```mermaid
 flowchart LR
-    IN[/"Input folder<br/>audios + metadata.json<br/>(+ OPD note image)"/]
+    IN[/"Input folder<br/>audios + .json files<br/>+ PDF of the note"/]
 
     IN -->|bash run_opd.sh| D["Find who speaks when<br/>(DiariZen)"]
     D --> V1["Replace each speaker's voice<br/>(Seed-VC)"]
-    V1 --> G["Type out the OPD note<br/>(Gemma 4 31B)"]
-    V1 --> A[("anonymized_audios/")]
-    G --> N[("digitized_Notes/")]
-
     IN -->|bash run_dictation.sh| V2["Replace the doctor's voice<br/>(Seed-VC, whole file)"]
+    V1 --> A[("anonymized_audios/")]
     V2 --> A
+    V1 --> G["Type out every page of the PDF<br/>(Gemma 4 31B)"]
+    V2 --> G
+    G --> N[("digitized_Notes/")]
 ```
 
 ---
@@ -93,8 +95,8 @@ Leave the terminal open while it runs.
 
 ## What the input folder must look like
 
-**OPD (`run_opd.sh`)**: one sub-folder per consultation. Each sub-folder holds 4 audio files, 1 photo of the OPD note
-and a `metadata.json` file. The names of the folders and files can be anything.
+One sub-folder per consultation (or per dictation). Each sub-folder holds the audio files, the `.json` file(s) and
+**one PDF** with the pages of the handwritten note. The names of the folders and files can be anything.
 
 ```
 input_folder/
@@ -103,38 +105,42 @@ input_folder/
 │   ├── mic2.wav
 │   ├── mic3.wav
 │   ├── mic4.wav
-│   ├── opd_note.jpg        1 OPD-note image (jpg, png or pdf)
-│   └── metadata.json
+│   ├── metadata.json       the .json file(s): any name, any number
+│   └── opd_note.pdf        1 PDF of the note images: any number of pages
 ├── consultation_002/
 │   └── ...
 ```
 
-**Dictation (`run_dictation.sh`)**: one sub-folder per dictation, holding the audio file(s) and a `metadata.json`.
-All audio files in one sub-folder get the same anonymous voice.
+The same layout is used for `run_opd.sh` and `run_dictation.sh`. A dictation sub-folder holds the audio file(s) of
+the doctor dictating instead of the 4 consultation audios; all audio files in one sub-folder get the same anonymous
+voice.
 
-```
-input_folder/
-├── dictation_001/
-│   ├── report.wav          audio file(s) of the doctor dictating
-│   └── metadata.json
-├── dictation_002/
-│   └── ...
-```
+- **PDF**: every page of the PDF is typed out, one page at a time. There is no limit on the number of pages; each
+  page takes a bit over a minute. A sub-folder without a PDF is still anonymized; it simply gets no digitized notes.
+- **`.json` files**: the name does not have to be `metadata.json`. Every `.json` file in the sub-folder is copied to
+  the output, unchanged. If there is none, the run continues and prints a warning.
+- **Images instead of a PDF**: note images (jpg, png) still work, directly in the sub-folder or inside an image
+  folder of any name, in any number. Each image gets its own typed-out note. If a sub-folder holds both a PDF and
+  images, all of them are typed out.
 
 ## What the output looks like
 
 ```
 output/<input_folder_name>/
 ├── anonymized_audios/
-│   ├── consultation_001/   mic1.wav ... mic4.wav (anonymized, same names), metadata.json (unchanged copy)
+│   ├── consultation_001/   mic1.wav ... mic4.wav (anonymized, same names), every .json file (unchanged copies)
 │   └── consultation_002/   ...
-├── digitized_Notes/        (OPD only)
-│   ├── consultation_001/   opd_note_verbatim.txt (the typed-out note), opd_note.jpg (the image)
+├── digitized_Notes/
+│   ├── consultation_001/
+│   │   ├── images/         opd_note.pdf (the PDF of the note, same file name as the input)
+│   │   └── verbatim/       opd_note_page001_verbatim.txt, opd_note_page002_verbatim.txt, ... (one per PDF page)
 │   └── consultation_002/   ...
 └── logs/                   details of the run (only needed when something goes wrong)
 ```
 
-A dictation run produces only `anonymized_audios/` and `logs/`.
+The sub-folder names and the file names are the same as in the input. Note images given instead of a PDF go to
+the same two folders: the images to `images/` (an input image folder keeps its own name) and one
+`<image name>_verbatim.txt` per image to `verbatim/`.
 
 ---
 
@@ -184,7 +190,7 @@ transcriptions are of lower quality, and it is meant only for testing:
 bash setup.sh --model gemma4_e2b
 ```
 
-`run_opd.sh` then uses that model automatically, with `configs/rxbench_small_gpu.yaml`. That file keeps E2B's
+The run scripts then use that model automatically, with `configs/rxbench_small_gpu.yaml`. That file keeps E2B's
 per-layer embedding table in CPU memory and the rest of the model on the GPU.
 
 ### More options
@@ -196,7 +202,7 @@ Add them after `bash run_opd.sh` or `bash run_dictation.sh`, e.g. `bash run_opd.
 | `--pipeline combined\|L` | combined | Seed-VC pipeline of the voice anonymization |
 | `--language auto\|hi` | auto | target-voice pool (auto = Whisper language ID) |
 | `--speakers-csv FILE` | - | OPD: most speakers per sub-folder (`folder,num_speakers`), overrides NUM_SPEAKERS |
-| `--stages anonymize,digitize` | OPD: both | OPD: run one stage only, e.g. `--stages digitize` |
+| `--stages anonymize,digitize` | both | run one stage only, e.g. `--stages digitize` or `--stages anonymize` |
 | `--precision bf16\|int8\|int4` | bf16 | digitization precision |
 | `--keep-work` | off | keep the intermediate files in `<output>/<name>/.work` |
 
@@ -219,11 +225,12 @@ part is `scripts/run_common.sh`). Each step runs as a separate process with its 
    DiariZen as a cap on the number of speakers (clustering starts from at most N clusters and may merge to fewer) and
    to the conversion step, which folds any extra cluster into the closest voice.
 2. Handwritten-Digitization-Framework-Gemma4: `python -m rxbench run`. Its prompt, settings and pinned model revision
-   are unchanged. The model loads once for all notes.
+   are unchanged. The model loads once for all notes of all sub-folders; a PDF is rendered page by page (200 dpi)
+   and every page is one model call.
 
 `--task dictation`: `src/anonymize_dataset.py stage` (1 speaker) → `src/anonymize.py --groups --mode whole` (the
 framework's doctor-dictation mode: the whole file is converted to one target voice, no RTTM, so DiariZen is not run)
-→ `src/anonymize_dataset.py collect`. Image files are ignored and the digitization model is not loaded.
+→ `src/anonymize_dataset.py collect`. Then the same digitization step as for `--task opd`.
 
 The frameworks need three environments because their libraries conflict. Gemma 4 needs `transformers` 5.x and
 `huggingface_hub` ≥ 1.20. Seed-VC is pinned to `transformers` 4.46.3 and `huggingface_hub` < 1.0. DiariZen ships its
@@ -243,7 +250,7 @@ aarch64), and downloads the models.
 
 ```
 run_opd.sh                 doctor-patient consultations: anonymization + digitization
-run_dictation.sh           doctor dictation: anonymization only
+run_dictation.sh           doctor dictation: anonymization (no diarization) + digitization
 scripts/run_common.sh      the part both run scripts share
 setup.sh                   one-time setup
 cascade.py                 the orchestrator

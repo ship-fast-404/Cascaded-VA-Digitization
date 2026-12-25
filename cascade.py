@@ -13,9 +13,11 @@ Input (both tasks): one sub-folder per consultation / dictation
 Two tasks (--task), both run the two stages:
 
   opd        doctor-patient consultations (run_opd.sh), 4 audio files per sub-folder.
-             Stage 1 runs Voice-Anonymization-Framework exactly as its dataset job does (stage -> DiariZen
-             diarization -> Seed-VC conversion with one target voice per person per sub-folder -> collect).
-             --num-speakers is the MOST speakers per recording (default 4); diarization may find fewer.
+             Stage 1 runs Voice-Anonymization-Framework exactly as its dataset job does (stage -> pyannote
+             diarization of every file -> one set of speakers per sub-folder from all its files -> Seed-VC
+             conversion with one target voice per person per sub-folder -> collect).
+             --num-speakers is the MOST speakers per recording (default 4): a ceiling for the diarizer, which
+             decides the actual number itself.
              Stage 2 runs Handwritten-Digitization-Framework-Gemma4 (`python -m rxbench run`) on every page of
              the note PDF.
 
@@ -69,7 +71,7 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".pdf"}                                  #
 OTHER_IMAGE_EXT = {".heic", ".heif", ".webp", ".tif", ".tiff", ".bmp", ".gif"}  # warned about, not digitized
 ANON_DIR_NAME = "anonymized_audios"
 NOTES_DIR_NAME = "digitized_Notes"
-IMAGES_DIR_NAME = "images"        # output image folder of images that lie directly in a sub-folder (old layout)
+IMAGES_DIR_NAME = "images"        # output image folder of note files that lie directly in a sub-folder
 VERBATIM_DIR_NAME = "verbatim"    # output folder of the transcriptions, next to the image folder
 
 
@@ -93,21 +95,25 @@ class Paths:
         self.digit_repo = env_path("CASCADE_DIGIT_REPO", tp / "Handwritten-Digitization-Framework-Gemma4")
         self.seedvc_root = env_path("CASCADE_SEEDVC_ROOT", tp / "seed-vc")
         self.seedvc_py = env_path("CASCADE_SEEDVC_PYTHON", bin_python(envs / "seedvc"))
-        self.diarizen_py = env_path("CASCADE_DIARIZEN_PYTHON", bin_python(envs / "diarizen"))
+        self.pyannote_py = env_path("CASCADE_PYANNOTE_PYTHON", bin_python(envs / "pyannote"))
         self.digit_py = env_path("CASCADE_DIGITIZE_PYTHON", bin_python(envs / "digitize"))
         self.models_dir = env_path("CASCADE_MODELS_DIR", PROJECT / "models")        # seedvc_stock/ (combined DiT)
-        self.hf_home = env_path("CASCADE_HF_HOME", PROJECT / "hf_cache")            # diarizen/ + hub/ (Gemma 4)
+        self.hf_home = env_path("CASCADE_HF_HOME", PROJECT / "hf_cache")            # hub/: diarizer, Gemma 4   
         self.state_dir = env_path("CASCADE_STATE_DIR", PROJECT / "state")
         self.registry = env_path("CASCADE_MODEL_REGISTRY", PROJECT / "configs" / "model_registry.yaml")
 
-    def check(self, need_voice: bool, need_digit: bool) -> list[str]:
+    def check(self, need_voice: bool, need_digit: bool, diarizer: str | None = None) -> list[str]:
+        """diarizer: Hugging Face id of the diarization pipeline, or None when no diarization is run (dictation)."""
         problems = []
         req = []
         if need_voice:
             req += [(self.voice_repo / "src" / "anonymize.py", "Voice-Anonymization-Framework checkout"),
-                    (self.seedvc_root / "inference.py", "Seed-VC checkout"),
-                    (self.seedvc_py, "seedvc environment"), (self.diarizen_py, "diarizen environment"),
-                    (self.hf_home / "diarizen", "DiariZen models")]
+                    (self.seedvc_root / "inference.py", "Seed-VC checkout"), (self.seedvc_py, "seedvc environment")]
+            if diarizer:
+                req += [(self.voice_repo / "src" / "session_speakers.py",
+                         "Voice-Anonymization-Framework checkout with src/session_speakers.py"),
+                        (self.pyannote_py, "pyannote environment"),
+                        (self.hf_home / "hub" / ("models--" + diarizer.replace("/", "--")), f"diarization model {diarizer}")]
         if need_digit:
             req += [(self.digit_repo / "rxbench" / "cli.py", "Handwritten-Digitization-Framework-Gemma4 checkout"),
                     (self.digit_py, "digitize environment"), (self.registry, "model registry")]
@@ -268,6 +274,23 @@ def plan_notes(rec: dict) -> list[dict]:
 # ---------------------------------------------------------------------------------------------------------------------
 # stage 1: voice anonymization
 # ---------------------------------------------------------------------------------------------------------------------
+def save_session_summary(src: Path, dst: Path) -> None:
+    """Copy session_speakers.json (who is who in each sub-folder: master file, persons, merges, flags) to the logs
+    WITHOUT the voice embeddings of the original speakers: an embedding identifies a person's voice, and the logs
+    are kept next to the anonymized audio."""
+    if not src.is_file():
+        return
+    def strip(x):
+        if isinstance(x, dict):
+            return {k: strip(v) for k, v in x.items() if k != "emb" and not k.endswith("_emb")}
+        return [strip(v) for v in x] if isinstance(x, list) else x
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(json.dumps(strip(json.loads(src.read_text(encoding="utf-8"))), indent=1), encoding="utf-8")
+    except (OSError, ValueError) as e:
+        say(f"   note: session_speakers.json not copied to the logs ({e})")
+
+
 def stage_anonymize(a, P: Paths, records: list[dict], out_root: Path, work: Path, logs: Path) -> dict:
     t0 = time.time()
     vwork = work / "voice"
@@ -301,12 +324,12 @@ def stage_anonymize(a, P: Paths, records: list[dict], out_root: Path, work: Path
     profile = P.voice_repo / "configs" / "pipelines" / f"{a.pipeline}.env"
     if not profile.is_file():
         sys.exit(f"no pipeline profile {profile}")
-    # Seed-VC finds its checkpoints itself (seed-vc/checkpoints); DiariZen gets --cache-dir. Inference stays offline.
+    # Seed-VC finds its checkpoints itself (seed-vc/checkpoints); the diarizer gets --cache-dir. Inference stays offline.
     venv = {"HF_HOME": str(P.hf_home), "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
             "HF_HUB_DISABLE_TELEMETRY": "1", "TOKENIZERS_PARALLELISM": "false"}
 
     dictation = a.task == "dictation"
-    n_steps = 3 if dictation else 4
+    n_steps = 3 if dictation else 5
     say(f"1/{n_steps} anonymization: staging the audio files")
     rc = run_step([P.seedvc_py, src / "anonymize_dataset.py", "stage", "--dataset", dataset, "--work", vwork,
                    "--num-speakers", a.num_speakers], log, env=venv, show=re.compile(r"^(group|staged|skipped)"))
@@ -314,24 +337,39 @@ def stage_anonymize(a, P: Paths, records: list[dict], out_root: Path, work: Path
         return {"status": "failed", "step": "stage", "log": str(log)}
 
     if dictation:
-        say("   dictation: one speaker per file, diarization skipped")
+        say("   dictation: one speaker per file, no diarization")
     else:
-        say(f"2/4 anonymization: diarization (DiariZen, batch {a.diarize_batch})")
-    for lst in ([] if dictation else sorted(vwork.glob("files_n*.txt"))):
-        n = lst.stem[len("files_n"):]
-        rc = run_step([P.diarizen_py, src / "diarize.py", "--wav-dir", vwork / "wav", "--out-rttm-dir", vwork / "rttm",
-                       "--log-dir", vwork / "logs", "--cache-dir", P.hf_home / "diarizen", "--model", a.diarizen_model,
-                       "--files", lst, "--max-speakers", n, "--num-speakers", n, "--batch-size", a.diarize_batch,
-                       "--no-warmup", "--tag", tag],
-                      log, env=venv, cwd=src, show=re.compile(r"\] \[\d+/\d+\] "))
+        # Every file is diarized on its own. The speaker count is a ceiling (files_n<N>.txt: the files whose sub-folder
+        # allows at most N speakers), never a forced count: the model decides how many speakers it hears.
+        say(f"2/5 anonymization: diarization (pyannote, at most {a.num_speakers} speakers per recording)")
+        for lst in sorted(vwork.glob("files_n*.txt")):
+            n = lst.stem[len("files_n"):]
+            rc = run_step([P.pyannote_py, src / "diarize.py", "--wav-dir", vwork / "wav",
+                           "--out-rttm-dir", vwork / "rttm_hyp", "--log-dir", vwork / "logs",
+                           "--cache-dir", P.hf_home / "hub", "--model", a.diarizer_model, "--files", lst,
+                           "--max-speakers", n, "--no-warmup", "--tag", tag],
+                          # pyannote warns at import that TorchCodec cannot decode files here; src/diarize.py reads
+                          # the audio itself and hands it over in memory, so the warning does not apply
+                          log, env=dict(venv, PYTHONWARNINGS="ignore::UserWarning"), cwd=src,
+                          show=re.compile(r"\] \[\d+/\d+\] "))
+            if rc:
+                return {"status": "failed", "step": "diarization", "log": str(log)}
+        # The files of a sub-folder are recordings of the same consultation: one session-wide list of persons, and per
+        # file an RTTM with those persons (the same label = the same person in every file of the sub-folder).
+        say("3/5 anonymization: speakers of each sub-folder across its recordings")
+        rc = run_step([P.seedvc_py, src / "session_speakers.py", "--work", vwork, "--rttm-dir", vwork / "rttm_hyp",
+                       "--out-rttm-dir", vwork / "rttm_session", "--seedvc-root", P.seedvc_root],
+                      log, env=venv, show=re.compile(r"group |persons|master"))
         if rc:
-            return {"status": "failed", "step": "diarization", "log": str(log)}
+            return {"status": "failed", "step": "session speakers", "log": str(log)}
+        save_session_summary(vwork / "rttm_session" / "session_speakers.json", vwork / "logs" / "session_speakers.json")
 
     say(f"{n_steps - 1}/{n_steps} anonymization: voice conversion (Seed-VC, pipeline '{a.pipeline}'"
         f"{', whole file' if dictation else ''})")
-    # dictation: --mode whole (whole file -> one target voice, no RTTM); opd: --mode diarized on the DiariZen RTTMs
+    # dictation: --mode whole (whole file -> one target voice, no RTTM); opd: --mode diarized on the session RTTMs,
+    # whose labels are trusted as persons (--trust-labels)
     mode_args = (["--mode", "whole"] if dictation else
-                 ["--mode", "diarized", "--rttm-dir", vwork / "rttm", "--granularity", "segment",
+                 ["--mode", "diarized", "--rttm-dir", vwork / "rttm_session", "--trust-labels", "--granularity", "segment",
                   "--non-speech", "attenuate", "--attenuate-db", "20"])
     cmd = [P.seedvc_py, src / "anonymize.py", "--seedvc-root", P.seedvc_root, "--profile", profile,
            "--models-dir", P.models_dir, "--wav-dir", vwork / "wav", "--groups", vwork / "manifest.csv",
@@ -541,13 +579,12 @@ def parse_args():
     g.add_argument("--pipeline", default="combined", choices=["combined", "L"], help="Seed-VC pipeline (default combined)")
     g.add_argument("--language", default="auto", help="auto (Whisper language ID) or a code such as hi")
     g.add_argument("--num-speakers", type=int, default=4,
-                   help="opd: the MOST speakers per recording (default 4); diarization finds the actual number up to "
-                        "this. Ignored for dictation (always 1)")
+                   help="opd: the MOST speakers per recording (default 4); a ceiling for the diarizer, which finds "
+                        "the actual number itself. Ignored for dictation (always 1, no diarization)")
     g.add_argument("--speakers-csv", type=Path, help="per-subfolder speaker counts (folder,num_speakers)")
-    g.add_argument("--diarize-batch", type=int, default=0,
-                   help="DiariZen batch size; 0 = auto (8 on a GPU under 16 GB, else 32)")
     g.add_argument("--prompt-cap", type=float, default=0, help="cap on the target-voice prompt (s); 0 = pipeline's own")
-    g.add_argument("--diarizen-model", default="BUT-FIT/diarizen-wavlm-large-s80-md-v2")
+    g.add_argument("--diarizer-model", default="pyannote/speaker-diarization-community-1",
+                   help="Hugging Face id of the pyannote diarization pipeline (opd)")
     g.add_argument("--expect-audios", type=int, default=None,
                    help="warn when a sub-folder has another count (0 = off; default: opd 4, dictation off)")
     g = p.add_argument_group("digitization")
@@ -588,14 +625,13 @@ def main() -> int:
     if not a.input.is_dir():
         sys.exit(f"input folder not found: {a.input}")
     P = Paths()
-    problems = P.check("anonymize" in a.stages, "digitize" in a.stages)
+    problems = P.check("anonymize" in a.stages, "digitize" in a.stages,
+                       diarizer=a.diarizer_model if a.task == "opd" else None)
     if problems:
         print("Setup incomplete (run  bash setup.sh  first):\n  " + "\n  ".join(problems), file=sys.stderr)
         return 2
 
     gpu = gpu_info()
-    if not a.diarize_batch:
-        a.diarize_batch = 8 if (gpu["memory_mib"] or 10**9) < 16000 else 32
     out_root = a.output / a.input.name
     logs = out_root / "logs"
     work = out_root / ".work"

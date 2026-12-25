@@ -18,8 +18,9 @@ Both do two things, one after the other:
 flowchart LR
     IN[/"Input folder<br/>audios + .json files<br/>+ PDF of the note"/]
 
-    IN -->|bash run_opd.sh| D["Find who speaks when<br/>(DiariZen)"]
-    D --> V1["Replace each speaker's voice<br/>(Seed-VC)"]
+    IN -->|bash run_opd.sh| D["Find who speaks when<br/>(pyannote)"]
+    D --> S["Match the speakers across<br/>the recordings of a consultation"]
+    S --> V1["Replace each speaker's voice<br/>(Seed-VC)"]
     IN -->|bash run_dictation.sh| V2["Replace the doctor's voice<br/>(Seed-VC, whole file)"]
     V1 --> A[("anonymized_audios/")]
     V2 --> A
@@ -158,7 +159,7 @@ cd ~/Cascaded-VA-Digitization
 ```
 
 **2. Give your Hugging Face access token.** One of the speech models needs a free Hugging Face account. Log in at
-https://huggingface.co, open https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM and click **Agree**.
+https://huggingface.co, open https://huggingface.co/pyannote/speaker-diarization-community-1 and click **Agree**.
 Then create a token at https://huggingface.co/settings/tokens and paste it here instead of `hf_xxx`:
 
 ```bash
@@ -219,31 +220,36 @@ part is `scripts/run_common.sh`). Each step runs as a separate process with its 
 
 `--task opd`:
 
-1. Voice-Anonymization-Framework, exactly as its dataset job does: `src/anonymize_dataset.py stage` →
-   `src/diarize.py` (DiariZen) → `src/anonymize.py --groups --mode diarized` (Seed-VC, one target voice per person
-   per sub-folder, gender kept) → `src/anonymize_dataset.py collect`. `NUM_SPEAKERS` (default 4) is passed to
-   DiariZen as a cap on the number of speakers (clustering starts from at most N clusters and may merge to fewer) and
-   to the conversion step, which folds any extra cluster into the closest voice.
+1. Voice-Anonymization-Framework, exactly as its dataset job does:
+   - `src/anonymize_dataset.py stage`
+   - `src/diarize.py`: pyannote `speaker-diarization-community-1` on every file. `NUM_SPEAKERS` (default 4) is a
+     ceiling; the model decides how many speakers it hears, the count is never forced.
+   - `src/session_speakers.py`: the files of a sub-folder are recordings of one consultation, so they get one common
+     list of persons, and every file an RTTM with those persons at the same turns.
+   - `src/anonymize.py --groups --mode diarized --trust-labels`: Seed-VC, one target voice per person per sub-folder,
+     the same in every file. The gender comes from the framework's classifier on the voice embedding (its weights
+     are in the framework, `configs/models/gender_campplus_logreg.json`), with the pitch as a cross-check.
+   - `src/anonymize_dataset.py collect`
 2. Handwritten-Digitization-Framework-Gemma4: `python -m rxbench run`. Its prompt, settings and pinned model revision
    are unchanged. The model loads once for all notes of all sub-folders; a PDF is rendered page by page (200 dpi)
    and every page is one model call.
 
 `--task dictation`: `src/anonymize_dataset.py stage` (1 speaker) → `src/anonymize.py --groups --mode whole` (the
-framework's doctor-dictation mode: the whole file is converted to one target voice, no RTTM, so DiariZen is not run)
+framework's doctor-dictation mode: the whole file is converted to one target voice, no RTTM, so no diarization is run)
 → `src/anonymize_dataset.py collect`. Then the same digitization step as for `--task opd`.
 
 The frameworks need three environments because their libraries conflict. Gemma 4 needs `transformers` 5.x and
-`huggingface_hub` ≥ 1.20. Seed-VC is pinned to `transformers` 4.46.3 and `huggingface_hub` < 1.0. DiariZen ships its
-own `pyannote.audio` fork with `numpy` 1.26.
+`huggingface_hub` ≥ 1.20. Seed-VC is pinned to `transformers` 4.46.3 and `huggingface_hub` < 1.0. The diarizer needs
+`pyannote.audio` 4, which brings its own versions of both.
 
 | environment | requirements | runs |
 |---|---|---|
 | `envs/digitize` | `requirements.txt` | `cascade.py` and the digitization |
-| `envs/seedvc` | `requirements/seedvc.txt` | staging, Seed-VC conversion, collecting the anonymized audios |
-| `envs/diarizen` | `requirements/diarizen.txt` (+ DiariZen and its pyannote fork) | diarization |
+| `envs/seedvc` | `requirements/seedvc.txt` | staging, matching the speakers of a sub-folder, Seed-VC conversion, collecting the anonymized audios |
+| `envs/pyannote` | `requirements/pyannote.txt` | diarization |
 
 `setup.sh` installs [uv](https://docs.astral.sh/uv/) (it provides Python 3.10; conda is not needed), clones the
-four code bases into `third_party/` at pinned commits, builds the environments with PyTorch cu130 (x86_64 and
+three code bases into `third_party/` at pinned commits, builds the environments with PyTorch cu130 (x86_64 and
 aarch64), and downloads the models.
 
 ### Layout
@@ -254,7 +260,7 @@ run_dictation.sh           doctor dictation: anonymization (no diarization) + di
 scripts/run_common.sh      the part both run scripts share
 setup.sh                   one-time setup
 cascade.py                 the orchestrator
-requirements.txt           envs/digitize;  requirements/seedvc.txt, requirements/diarizen.txt
+requirements.txt           envs/digitize;  requirements/seedvc.txt, requirements/pyannote.txt
 configs/model_registry.yaml  gemma4_31b (unchanged from upstream) + gemma4_e4b / gemma4_e2b test models
 configs/rxbench_small_gpu.yaml  digitization settings for an 8 GB test GPU
 third_party/  envs/  hf_cache/  models/  state/   created by setup.sh (not in git)

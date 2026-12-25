@@ -6,14 +6,14 @@
 #   bash setup.sh --skip-models            # environments and code only
 #
 # What it does (every step is skipped when already done, so it is safe to re-run):
-#   1. clones the four code bases into third_party/ at pinned commits
-#   2. builds three Python 3.10 virtual environments with uv (envs/digitize, envs/seedvc, envs/diarizen) from
-#      requirements.txt, requirements/seedvc.txt and requirements/diarizen.txt, with PyTorch from $TORCH_INDEX
-#   3. downloads the models: Seed-VC (third_party/seed-vc/checkpoints, models/seedvc_stock), DiariZen
-#      (hf_cache/diarizen; needs HF_TOKEN, see below) and the Gemma 4 checkpoint (hf_cache/hub)
+#   1. clones the three code bases into third_party/ at pinned commits
+#   2. builds three Python 3.10 virtual environments with uv (envs/digitize, envs/seedvc, envs/pyannote) from
+#      requirements.txt, requirements/seedvc.txt and requirements/pyannote.txt, with PyTorch from $TORCH_INDEX
+#   3. downloads the models: Seed-VC (third_party/seed-vc/checkpoints, models/seedvc_stock), the pyannote
+#      diarization pipeline (hf_cache/hub; needs HF_TOKEN, see below) and the Gemma 4 checkpoint (hf_cache/hub)
 #
-# The DiariZen speaker-embedding model is gated: accept the terms at
-#   https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM
+# The diarization pipeline is gated: accept the terms at
+#   https://huggingface.co/pyannote/speaker-diarization-community-1
 # then `export HF_TOKEN=hf_...` (or `hf auth login`) before running this script.
 #
 # Settings (environment variables): TORCH_INDEX (default cu130), CASCADE_HF_HOME (default ./hf_cache),
@@ -34,16 +34,16 @@ while [ $# -gt 0 ]; do
 done
 
 # ---- pinned code ---------------------------------------------------------------------------------------------------
-VA_URL=https://github.com/ship-fast-404/Voice-Anonymization-Framework.git;          VA_REV=43a2016160fc6f5653a27fcc284c8a6690875027
+VA_URL=https://github.com/ship-fast-404/Voice-Anonymization-Framework.git;          VA_REV=f1a4398dc590b546d19eb113e1edb72490290b2f
 DG_URL=https://github.com/ship-fast-404/Handwritten-Digitization-Framework-Gemma4.git; DG_REV=c9b5aaa38e428089023e7520eb667e80b7bdbbf6
 SV_URL=https://github.com/Plachtaa/seed-vc.git;                                     SV_REV=51383efd921027683c89e5348211d93ff12ac2a8
-DZ_URL=https://github.com/BUTSpeechFIT/DiariZen.git;                                DZ_REV=844f5555b0a98acd0931511fc641a8c5b8ba92c7
+DIAR_MODEL=pyannote/speaker-diarization-community-1      # the diarizer of Voice-Anonymization-Framework (gated)
 
 # ---- PyTorch builds (cu130 has x86_64 and aarch64 wheels; the same pins as Voice-Anonymization-Framework's guide) ---
 TORCH_INDEX="${TORCH_INDEX:-https://download.pytorch.org/whl/cu130}"
 TORCH_DIGITIZE="torch==2.10.0 torchvision==0.25.0"
 TORCH_SEEDVC="torch==2.9.1 torchvision==0.24.1 torchaudio==2.9.1"
-TORCH_DIARIZEN="torch==2.10.0 torchvision==0.25.0 torchaudio==2.10.0"
+TORCH_PYANNOTE="torch==2.9.1 torchaudio==2.9.1"
 PYTHON_VERSION="${PYTHON_VERSION:-3.10}"
 
 TP="$ROOT/third_party"
@@ -82,7 +82,6 @@ log "1/3 code"
 clone "$VA_URL" "$VA_REV" "$TP/Voice-Anonymization-Framework"
 clone "$DG_URL" "$DG_REV" "$TP/Handwritten-Digitization-Framework-Gemma4"
 clone "$SV_URL" "$SV_REV" "$TP/seed-vc"
-clone "$DZ_URL" "$DZ_REV" "$TP/DiariZen" --recurse-submodules
 
 # ---- 2. environments -----------------------------------------------------------------------------------------------
 mkenv() {  # name
@@ -128,19 +127,14 @@ if [ ! -f "$ENVS/seedvc/.cascade_ok" ]; then
   pipi seedvc -r "$ROOT/requirements/seedvc.txt" -c "$(pin_file seedvc)"
   touch "$ENVS/seedvc/.cascade_ok"
 fi
-if [ ! -f "$ENVS/diarizen/.cascade_ok" ]; then
-  echo "-- envs/diarizen: DiariZen diarization"
-  mkenv diarizen
-  pipi diarizen $TORCH_DIARIZEN --index-url "$TORCH_INDEX"
-  PINS="$(pin_file diarizen)"
-  pipi diarizen -r "$ROOT/requirements/diarizen.txt" -c "$PINS"
-  pipi diarizen -e "$TP/DiariZen" -c "$PINS"
-  grep -viE '^(torch|torchaudio|torchvision)([=<>!~ ]|$)' "$TP/DiariZen/constraints.txt" > "$STATE/diarizen_constraints.txt" || true
-  cat "$PINS" >> "$STATE/diarizen_constraints.txt"
-  pipi diarizen -e "$TP/DiariZen/pyannote-audio" -c "$STATE/diarizen_constraints.txt"
-  touch "$ENVS/diarizen/.cascade_ok"
+if [ ! -f "$ENVS/pyannote/.cascade_ok" ]; then
+  echo "-- envs/pyannote: pyannote.audio diarization"
+  mkenv pyannote
+  pipi pyannote $TORCH_PYANNOTE --index-url "$TORCH_INDEX"
+  pipi pyannote -r "$ROOT/requirements/pyannote.txt" -c "$(pin_file pyannote)"
+  touch "$ENVS/pyannote/.cascade_ok"
 fi
-for e in digitize seedvc diarizen; do
+for e in digitize seedvc pyannote; do
   "$ENVS/$e/bin/python" -c "import torch; print(f'envs/$e: torch {torch.__version__}, CUDA available: {torch.cuda.is_available()}')"
 done
 
@@ -148,19 +142,26 @@ done
 if [ "$DO_MODELS" = 1 ]; then
   log "3/3 models"
   export HF_HOME="$HF"
+  # a token saved by `hf auth login` lies in the default cache (~/.cache/huggingface), not under HF_HOME above
+  if [ -z "${HF_TOKEN:-}" ] && [ -s "$HOME/.cache/huggingface/token" ]; then
+    HF_TOKEN="$(cat "$HOME/.cache/huggingface/token")"; export HF_TOKEN
+  fi
   if [ ! -f "$MODELS/seedvc_stock/DiT_uvit_tat_xlsr_ema.pth" ] || [ ! -f "$STATE/seedvc_models_ok" ]; then
     echo "-- Seed-VC models of both pipelines (combined, L) -> third_party/seed-vc/checkpoints, $MODELS/seedvc_stock"
     "$ENVS/seedvc/bin/python" "$TP/Voice-Anonymization-Framework/env/stage_models_seedvc.py" \
         --seedvc-root "$TP/seed-vc" --models-dir "$MODELS"
     touch "$STATE/seedvc_models_ok"
   fi
-  if [ ! -f "$STATE/diarizen_models_ok" ]; then
-    echo "-- DiariZen models -> $HF/diarizen (the speaker-embedding model is gated: HF_TOKEN must be set)"
-    ( cd "$TP/DiariZen" && "$ENVS/diarizen/bin/python" "$TP/Voice-Anonymization-Framework/env/stage_models_diarizen.py" \
-        --cache-dir "$HF/diarizen" ) || {
-      echo "DiariZen model download failed. Accept https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM,"
-      echo "export HF_TOKEN=hf_... and run ./setup.sh again."; exit 1; }
-    touch "$STATE/diarizen_models_ok"
+  if [ ! -d "$HF/hub/models--${DIAR_MODEL//\//--}/snapshots" ] || [ ! -f "$STATE/pyannote_models_ok" ]; then
+    echo "-- diarization pipeline $DIAR_MODEL -> $HF/hub (gated: HF_TOKEN must be set)"
+    "$ENVS/pyannote/bin/python" -c "
+import sys
+from pyannote.audio import Pipeline
+Pipeline.from_pretrained(sys.argv[1])
+print('   cached')" "$DIAR_MODEL" || {
+      echo "Download of the diarization pipeline failed. Accept the terms at https://huggingface.co/$DIAR_MODEL,"
+      echo "export HF_TOKEN=hf_... and run  bash setup.sh  again."; exit 1; }
+    touch "$STATE/pyannote_models_ok"
   fi
   echo "-- digitization model $MODEL -> $HF/hub"
   "$ENVS/digitize/bin/python" - "$ROOT" "$STATE/rxbench_setup.yaml" <<'EOF'

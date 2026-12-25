@@ -1,0 +1,6 @@
+# envs/pyannote: the diarization step of Voice-Anonymization-Framework (src/diarize.py), which runs
+# pyannote/speaker-diarization-community-1. Same recipe as its env/setup_envs.sh ("env 1/2: pyannote").
+# PyTorch comes from setup.sh (torch 2.9.1 / torchaudio 2.9.1, cu130).
+pyannote.audio==4.0.7
+soundfile                        # the audio is read with soundfile and handed over in memory (no TorchCodec decoding)
+scipy                            # resampling to 16 kHz

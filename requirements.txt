@@ -2,12 +2,13 @@
 #
 # The two frameworks cannot share one Python environment: the digitization stage needs transformers 5.x and
 # huggingface_hub >= 1.20 (Gemma 4), while Seed-VC (voice conversion) is pinned to transformers 4.46.3 with
-# huggingface_hub < 1.0, and DiariZen (diarization) ships its own pyannote.audio fork with numpy 1.26.
+# huggingface_hub < 1.0, and the diarizer needs pyannote.audio 4 with its own versions of both.
 # setup.sh therefore builds three virtual environments, each from its own list:
 #
 #   envs/digitize  <- this file                  orchestrator (cascade.py) + Handwritten-Digitization-Framework-Gemma4
-#   envs/seedvc    <- requirements/seedvc.txt    Voice-Anonymization-Framework: staging, Seed-VC conversion, collect
-#   envs/diarizen  <- requirements/diarizen.txt  Voice-Anonymization-Framework: DiariZen diarization
+#   envs/seedvc    <- requirements/seedvc.txt    Voice-Anonymization-Framework: staging, session speakers, Seed-VC
+#                                                conversion, collect
+#   envs/pyannote  <- requirements/pyannote.txt  Voice-Anonymization-Framework: pyannote diarization
 #
 # PyTorch is not listed in any file: setup.sh installs the CUDA build from $TORCH_INDEX (default cu130, which has
 # wheels for both x86_64 and the GB10's aarch64) with the versions pinned at the top of setup.sh.
